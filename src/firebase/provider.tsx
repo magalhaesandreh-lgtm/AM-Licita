@@ -95,6 +95,12 @@ export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({
         }
 
         if (firebaseUser) {
+            // Marca o usuário como logado e "carregando" já neste instante. Antes, o estado
+            // ficava em { user: null, isUserLoading: false } até o perfil chegar do Firestore;
+            // nesse intervalo a tela de login mandava para /dashboard e o layout, vendo
+            // user = null, devolvia para /login (formulário zerado, logo recarregada).
+            // Resultado: era preciso digitar e-mail e senha duas vezes.
+            setUserAuthState({ user: firebaseUser, profile: null, isUserLoading: true, userError: null });
             const profileRef = doc(firestore, 'profiles', firebaseUser.uid);
             profileUnsubscribe = onSnapshot(profileRef, 
                 async (docSnap) => { // Make async to handle profile creation
