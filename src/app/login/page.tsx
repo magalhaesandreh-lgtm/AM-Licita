@@ -24,7 +24,7 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
-import { useAuth, useFirestore } from '@/firebase';
+import { useAuth, useFirestore, useUser } from '@/firebase';
 import {
   signInWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -53,6 +53,14 @@ export default function LoginPage() {
   const auth = useAuth();
   const router = useRouter();
   const branding = useBranding();
+  const { user, isUserLoading } = useUser();
+
+  // Já logado (ou login acabou de concluir): segue para o sistema.
+  React.useEffect(() => {
+    if (!isUserLoading && user) {
+      router.replace('/dashboard');
+    }
+  }, [user, isUserLoading, router]);
 
   const [showPassword, setShowPassword] = React.useState(false);
   const [mode, setMode] = React.useState<'login' | 'signup' | 'reset'>('login');
