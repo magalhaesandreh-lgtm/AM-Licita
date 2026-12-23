@@ -222,7 +222,7 @@ export function ItensTable({ certame, context, onUpdateCertame, aliquotaPadrao, 
                     toast({ title: valorUnit === null ? 'Valor ganho removido.' : 'Valor ganho salvo. Lucro recalculado.' });
                 }}
             />
-            <ComposicaoDialog open={isComposicaoOpen} onOpenChange={(o) => { setIsComposicaoOpen(o); if (!o) setTimeout(() => setComposicaoItem(null), 300); }} item={composicaoItem} />
+            <ComposicaoDialog open={isComposicaoOpen} onOpenChange={(o) => { setIsComposicaoOpen(o); if (!o) setTimeout(() => setComposicaoItem(null), 300); }} item={composicaoItem} certame={certame} pricingContext={pricingContext} />
             <AlertDialog open={isDeleteAlertOpen} onOpenChange={setIsDeleteAlertOpen}>
                 <AlertDialogContent>
                     <AlertDialogHeader><AlertDialogTitle>Confirmar Exclusão</AlertDialogTitle><AlertDialogDescription>Excluir item?</AlertDialogDescription></AlertDialogHeader>

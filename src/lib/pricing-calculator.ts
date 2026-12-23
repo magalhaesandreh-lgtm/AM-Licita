@@ -1,5 +1,6 @@
 import type { CertameUnificado, Categoria, ConfiguracoesGerais, CustoFixo, CustoVariavel, CustosClienteAssessoria, ItemPrecificacao } from './models';
 import type { ImpostoSettings } from './repositories/imposto-repository';
+import { custosDeCompra } from './composicao-preco';
 
 // Full context for calculation
 export interface FullPricingContext {
@@ -44,6 +45,18 @@ export interface CalculatedItemMetrics {
   custoBaseEstimadoUnit?: number;
   freteEstimadoUnit?: number;
   overheadEstimadoUnit?: number;
+  // Composição do custo total por unidade (o que entrou no preço)
+  custoProdutoUnit: number;
+  freteUnit: number;
+  /** Despesas fixas + custos do certame rateados. */
+  rateadosUnit: number;
+  /** Antecipação parcial do ICMS-PI (compra fora do Piauí). */
+  antecipacaoPct: number;
+  antecipacaoUnit: number;
+  /** Reserva de ata. */
+  reservaPct: number;
+  reservaUnit: number;
+  montagemUnit: number;
 }
 
 /** Percentuais (frações) usados para ratear custos sobre o custo base do item. */
@@ -157,6 +170,9 @@ export function calculateCertamePricing(
 
       // Cálculo retroativo: só o preço vencedor foi informado, o custo é estimado a partir dele.
       const estimado = itemEhEstimado(item);
+      // Antecipação do ICMS, reserva de ata e montagem entram no custo total (não nos itens estimados).
+      const compra = estimado ? custosDeCompra({}, 0) : custosDeCompra(item, item.custoUnitBase);
+      custoTotalUnit += compra.total;
       const estimativa = estimado
         ? estimarCustoRetroativo(item.precoFinalVendidoReal as number, aliquotaImpostoPercent, margemAplicadaPercent, rateios)
         : null;
@@ -247,6 +263,14 @@ export function calculateCertamePricing(
         custoBaseEstimadoUnit: estimativa?.disponivel ? estimativa.custoBaseUnit : undefined,
         freteEstimadoUnit: estimativa?.disponivel ? estimativa.freteUnit : undefined,
         overheadEstimadoUnit: estimativa?.disponivel ? estimativa.overheadUnit : undefined,
+        custoProdutoUnit: estimativa?.disponivel ? estimativa.custoBaseUnit : (estimado ? 0 : item.custoUnitBase),
+        freteUnit: estimativa?.disponivel ? estimativa.freteUnit : (estimado ? 0 : item.freteUnitario),
+        rateadosUnit: estimativa?.disponivel ? estimativa.overheadUnit : (estimado ? 0 : item.custoFixoRateadoUnit),
+        antecipacaoPct: compra.antecipacaoPct,
+        antecipacaoUnit: compra.antecipacaoUnit,
+        reservaPct: compra.reservaPct,
+        reservaUnit: compra.reservaUnit,
+        montagemUnit: compra.montagemUnit,
       };
   };
 

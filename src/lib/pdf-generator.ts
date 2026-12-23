@@ -7,6 +7,7 @@ import { itemAtivo } from './models';
 import { custoUnitEfetivo } from '@/lib/custo-real';
 import { calcularExitoHibrido, calcularExitoPorFaixa } from '@/lib/assessoria/fee-calculator';
 import { criarPdfTimbrado, MARGEM_TIMBRADO, numerarPaginas } from '@/lib/pdf/timbrado';
+import { ALIQUOTA_INTERNA_PI, rotuloOrigem } from '@/lib/composicao-preco';
 import { analisarExequibilidade, brl, explicarCustos, nomeCurto, pct, ROTULO_SITUACAO, type AnaliseItem, type SituacaoItem } from '@/lib/pdf/analise-exequibilidade';
 import { assinaturaAm, COR_AZUL, destaque, marcador, paragrafo, quadros, secao, SITUACAO_CORES, tituloRelatorio } from '@/lib/pdf/relatorio-base';
 
@@ -110,7 +111,19 @@ export const generatePrecificacaoPdf = (certame: CertameComCalculo, fornecedores
     } else {
         y = marcador(doc, y, '**3 e 4. Despesas fixas e custos do certame:** parte das contas mensais e dos gastos desta licitação, divididos entre os itens na proporção do custo de cada um.');
     }
-    y = paragrafo(doc, y, `**Custo total por unidade:** é a soma dos quatro passos. Nesta licitação, frete e despesas acrescentam ${analise.percentualSobreCusto !== null ? pct(analise.percentualSobreCusto) : '-'} ao custo dos produtos (${brl(analise.freteTotal + analise.rateadosTotal)} no total).`);
+    const comAntecipacao = analise.itens.filter(a => a.antecipacao > 0);
+    const comReserva = analise.itens.filter(a => a.reserva > 0);
+    const comMontagem = analise.itens.filter(a => a.montagem > 0);
+    const temCompra = comAntecipacao.length + comReserva.length + comMontagem.length > 0;
+    if (temCompra) {
+        const origens = [...new Set(comAntecipacao.map(a => `${rotuloOrigem(a.ufOrigem)} (${pct(a.antecipacaoPct)})`))].join('; ');
+        y = marcador(doc, y, `**5. Custos da compra:** ${[
+            comAntecipacao.length ? `antecipação parcial do ICMS do Piauí em ${comAntecipacao.length} ${comAntecipacao.length === 1 ? 'item' : 'itens'}: quem compra de outro estado para revender paga na entrada a diferença entre a alíquota interna do PI (${pct(ALIQUOTA_INTERNA_PI)}) e a interestadual da origem (7% Sul e Sudeste, exceto ES; 12% demais estados; 4% importado), sobre o valor do produto. Origens: ${origens}. Comprando no Piauí, não há antecipação` : '',
+            comReserva.length ? `reserva de ata (${[...new Set(comReserva.map(a => pct(a.reservaPct)))].join(', ')} sobre o produto) para segurar o preço caso o fornecedor reajuste durante a vigência` : '',
+            comMontagem.length ? `montagem ou instalação por unidade em ${comMontagem.length} ${comMontagem.length === 1 ? 'item' : 'itens'}` : '',
+        ].filter(Boolean).join('; ')}. Total desses custos: ${brl(analise.antecipacaoTotal + analise.reservaTotal + analise.montagemTotal)}.`);
+    }
+    y = paragrafo(doc, y, `**Custo total por unidade:** é a soma dos ${temCompra ? 'cinco' : 'quatro'} passos. Nesta licitação, frete${temCompra ? ', custos da compra' : ''} e despesas acrescentam ${analise.percentualSobreCusto !== null ? pct(analise.percentualSobreCusto) : '-'} ao custo dos produtos (${brl(analise.freteTotal + analise.rateadosTotal + analise.antecipacaoTotal + analise.reservaTotal + analise.montagemTotal)} no total).`);
     const aliquotaTexto = aliquotas.length === 1
         ? (aliquotas[0] === 0 ? 'Imposto sobre a venda: 0%, porque o imposto da empresa é fixo mensal (DAS do MEI) e já está nas despesas fixas.' : `Imposto sobre a venda: ${pct(aliquotas[0], 2)} do preço.`)
         : 'Imposto sobre a venda: alíquota definida em cada item.';
@@ -126,6 +139,9 @@ export const generatePrecificacaoPdf = (certame: CertameComCalculo, fornecedores
             ['(+) Frete', brl(exemplo.frete)],
             ['(+) Parte das despesas fixas (overhead)', brl(exemplo.fixos)],
             ['(+) Parte dos custos do certame', brl(exemplo.variaveis)],
+            ...(exemplo.antecipacao > 0 ? [[`(+) Antecipação do ICMS-PI (${pct(exemplo.antecipacaoPct)}, ${rotuloOrigem(exemplo.ufOrigem)})`, brl(exemplo.antecipacao)]] : []),
+            ...(exemplo.reserva > 0 ? [[`(+) Reserva de ata (${pct(exemplo.reservaPct)})`, brl(exemplo.reserva)]] : []),
+            ...(exemplo.montagem > 0 ? [['(+) Montagem', brl(exemplo.montagem)]] : []),
             ['(=) Custo total', brl(exemplo.custoTotal)],
             [`Preço para lucro de ${pct(exemplo.margemAlvoPct, 0)} = ${brl(exemplo.custoTotal)} ÷ (1 - ${pct(exemplo.aliquotaPct, 0)} - ${pct(exemplo.margemAlvoPct, 0)})`, brl(exemplo.preco)],
             ['Preço de referência do edital', exemplo.referencia !== null ? brl(exemplo.referencia) : '-'],
@@ -135,7 +151,7 @@ export const generatePrecificacaoPdf = (certame: CertameComCalculo, fornecedores
             startY: y, body: linhas, theme: 'grid', margin: MARGEM_TIMBRADO,
             styles: { fontSize: 8.8, cellPadding: 1.8 },
             columnStyles: { 0: { cellWidth: 125 }, 1: { halign: 'right', fontStyle: 'bold' } },
-            didParseCell: (d: any) => { if (d.row.index === 4 || d.row.index === 5) d.cell.styles.fillColor = [244, 246, 251]; },
+            didParseCell: (d: any) => { if (d.row.index === linhas.length - 4 || d.row.index === linhas.length - 3) d.cell.styles.fillColor = [244, 246, 251]; },
         });
         y = ultimaTabelaY(doc) + 3;
         y = paragrafo(doc, y, `**Resultado (por ${und}):** ${exemplo.motivo}`, { tamanho: 9 });
@@ -193,7 +209,9 @@ export const generatePrecificacaoPdf = (certame: CertameComCalculo, fornecedores
         ['Frete', 'Custo de transporte calculado como percentual do custo do produto.'],
         ['Despesas fixas (overhead)', 'Contas mensais que existem mesmo sem venda (imposto fixo, telefone, contador...). Uma parte delas é colocada no preço de cada item.'],
         ['Custos do certame', 'Gastos que só existem por causa desta licitação (taxa do portal, combustível das entregas...). São divididos entre os itens conforme o custo de cada um.'],
-        ['Custo total unitário', 'Produto + frete + despesas fixas + custos do certame, por unidade. É o mínimo para não ter prejuízo (sem contar o imposto).'],
+        ['Antecipação do ICMS-PI', 'Na compra de fora do Piauí para revenda, o estado cobra na entrada a diferença entre a alíquota interna (22,5%) e a interestadual (7% Sul e Sudeste, exceto ES; 12% demais; 4% importado). É custo da compra e entra no preço. Comprando no Piauí, não há.'],
+        ['Reserva de ata', 'Percentual sobre o produto guardado para o fornecedor reajustar o preço durante a vigência da ata sem tirar o lucro.'],
+        ['Custo total unitário', 'Produto + frete + despesas fixas + custos do certame + custos da compra (ICMS, reserva, montagem), por unidade. É o mínimo para não ter prejuízo (sem contar o imposto).'],
         ['Imposto', 'Tributo sobre a venda. No MEI é o DAS mensal fixo, já incluído nas despesas fixas; por isso aparece 0% sobre a venda.'],
         ['Margem de lucro', 'Percentual do preço final que sobra como lucro depois de pagar tudo.'],
         ['Preço calculado', 'Preço que garante a margem de lucro desejada. É o menor valor recomendado para os lances.'],
@@ -220,21 +238,22 @@ export const generatePrecificacaoPdf = (certame: CertameComCalculo, fornecedores
     autoTable(doc, {
         startY: ya,
         margin: MARGEM_TIMBRADO,
-        head: [['Item', 'Produto', 'Qtd', 'Custo produto', 'Frete', 'Despesas fixas', 'Custos do certame', 'Custo total', 'Imposto', 'Preço calculado', 'Lucro unit. no preço calculado', 'Lucro total no preço calculado', 'Margem', 'Preço ref.', 'Situação']],
+        head: [['Item', 'Produto', 'Qtd', 'Custo produto', 'Frete', 'Despesas fixas', 'Custos do certame', 'ICMS antecip.', 'Reserva', 'Montagem', 'Custo total', 'Imposto', 'Preço calculado', 'Lucro unit. no preço calculado', 'Lucro total no preço calculado', 'Margem', 'Preço ref.', 'Situação']],
         body: analise.itens.map(a => [
             a.item.itemNumero, a.nome, num(a.item.qtd), brl(a.custoProduto), brl(a.frete),
             a.fixos !== null ? brl(a.fixos) : '-', a.variaveis !== null ? brl(a.variaveis) : brl(a.rateados),
+            a.antecipacao > 0 ? `${brl(a.antecipacao)} (${pct(a.antecipacaoPct)} ${a.ufOrigem === 'IMPORTADO' ? 'imp.' : a.ufOrigem})` : '-', a.reserva > 0 ? brl(a.reserva) : '-', a.montagem > 0 ? brl(a.montagem) : '-',
             brl(a.custoTotal), `${brl(a.preco * a.aliquotaPct / 100)} (${pct(a.aliquotaPct, 0)})`, brl(a.preco), brl(a.lucroUnit), brl(a.lucroTotal),
             pct(a.item.metrics.margemAplicadaPercent), a.referencia !== null ? brl(a.referencia) : '-', ROTULO_SITUACAO[a.situacao],
         ]),
-        foot: [[{ content: 'Totais', colSpan: 3 }, brl(analise.custoProdutosTotal), brl(analise.freteTotal), brl(analise.fixosTotal), brl(analise.variaveisTotal), brl(analise.custoProdutosTotal + analise.freteTotal + analise.rateadosTotal), '', '', '', brl(analise.itens.reduce((t, a) => t + a.lucroTotal, 0)), '', '', ''] as any],
+        foot: [[{ content: 'Totais', colSpan: 3 }, brl(analise.custoProdutosTotal), brl(analise.freteTotal), brl(analise.fixosTotal), brl(analise.variaveisTotal), brl(analise.antecipacaoTotal), brl(analise.reservaTotal), brl(analise.montagemTotal), brl(analise.custoProdutosTotal + analise.freteTotal + analise.rateadosTotal + analise.antecipacaoTotal + analise.reservaTotal + analise.montagemTotal), '', '', '', brl(analise.itens.reduce((t, a) => t + a.lucroTotal, 0)), '', '', ''] as any],
         showFoot: 'lastPage',
         theme: 'striped',
         headStyles: { fillColor: COR_AZUL, fontSize: 7, valign: 'middle', halign: 'center' },
         footStyles: { fillColor: [230, 234, 244], textColor: [30, 30, 30], fontStyle: 'bold', fontSize: 7 },
-        styles: { fontSize: 7, cellPadding: 1.3, halign: 'right' },
-        columnStyles: { 0: { halign: 'center', cellWidth: 9 }, 1: { halign: 'left', cellWidth: 32 }, 14: { halign: 'left', cellWidth: 24 } },
-        didParseCell: corSituacao(analise.itens.map(a => a.situacao), 14),
+        styles: { fontSize: 6.5, cellPadding: 1.1, halign: 'right' },
+        columnStyles: { 0: { halign: 'center', cellWidth: 8 }, 1: { halign: 'left', cellWidth: 28 }, 17: { halign: 'left', cellWidth: 20 } },
+        didParseCell: corSituacao(analise.itens.map(a => a.situacao), 17),
     });
     ya = ultimaTabelaY(doc) + 6;
     ya = paragrafo(doc, ya, 'Os totais de custos são a soma de (valor unitário × quantidade) de todos os itens analisados. Os totais de frete, despesas fixas e custos do certame correspondem ao que foi distribuído entre os itens.', { tamanho: 8 });

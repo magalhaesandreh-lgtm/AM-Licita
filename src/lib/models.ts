@@ -71,6 +71,17 @@ export interface ItemPrecificacao {
     anexoSimples: 'I' | 'II' | 'III' | 'IV' | 'V';
     aliquotaPct: number;
     precoReferencia?: number;
+    /**
+     * UF do fornecedor (ou 'IMPORTADO'). Fora do PI gera a antecipação parcial do ICMS-PI:
+     * 22,5% menos a interestadual (15,5% Sul/Sudeste sem ES, 10,5% demais, 18,5% importado). Ver composicao-preco.ts.
+     */
+    ufOrigem?: string;
+    /** Antecipação do ICMS informada à mão (%), no lugar da calculada pela origem. */
+    antecipacaoPctManual?: number;
+    /** Reserva de ata (%) sobre o custo do produto, para segurar o preço na vigência. */
+    reservaAtaPct?: number;
+    /** Montagem ou instalação por unidade (R$). */
+    montagemUnit?: number;
     precoFinalVendidoReal?: number;
     precoAnteriorAjusteLote?: number;
     /**
