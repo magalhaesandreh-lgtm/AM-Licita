@@ -18,6 +18,30 @@ import { useToast } from '@/hooks/use-toast';
 import { impostoRepository } from '@/lib/repositories/imposto-repository';
 import type { ItemPrecificacao, Produto, Categoria, Fornecedor } from '@/lib/models';
 import type { CertameComCalculo } from '@/lib/pricing-calculator';
+import { antecipacaoPelaOrigem, ORIGEM_IMPORTADO, UFS } from '@/lib/composicao-preco';
+
+const SEM_ORIGEM = '__sem_origem__';
+
+/** Percentual que pode ficar em branco (null = usar o automático); 0 digitado vale como 0. */
+function PercentualOpcional({ value, onChange, placeholder }: { value: number | null; onChange: (v: number | null) => void; placeholder?: string }) {
+    const [texto, setTexto] = React.useState(value === null ? '' : String(value).replace('.', ','));
+    React.useEffect(() => {
+        const atual = texto.trim() === '' ? null : Number(texto.replace('%', '').replace(',', '.').trim());
+        if (atual !== value) setTexto(value === null ? '' : String(value).replace('.', ','));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [value]);
+    return (
+        <Input inputMode="decimal" value={texto} placeholder={placeholder} onChange={e => {
+            const t = e.target.value;
+            setTexto(t);
+            const limpo = t.replace('%', '').replace(',', '.').trim();
+            if (limpo === '') onChange(null);
+            else if (Number.isFinite(Number(limpo))) onChange(Number(limpo));
+        }} />
+    );
+}
+/** Campos opcionais do item no formato do formulário (null = vazio). */
+const camposCompra = (i: ItemPrecificacao) => ({ ufOrigem: i.ufOrigem ?? null, antecipacaoPctManual: i.antecipacaoPctManual ?? null, reservaAtaPct: i.reservaAtaPct ?? null, montagemUnit: i.montagemUnit ?? null });
 
 const itemFormSchema = z.object({
     itemNumero: z.number().min(1),
@@ -34,6 +58,10 @@ const itemFormSchema = z.object({
     aliquotaPct: z.number().min(0),
     precoReferencia: z.number().optional().nullable(),
     precoFinalVendidoReal: z.number().optional().nullable(),
+    ufOrigem: z.string().optional().nullable(),
+    antecipacaoPctManual: z.number().min(0).max(100).optional().nullable(),
+    reservaAtaPct: z.number().min(0).max(100).optional().nullable(),
+    montagemUnit: z.number().min(0).optional().nullable(),
 });
 type ItemFormValues = z.infer<typeof itemFormSchema>;
 
@@ -58,14 +86,14 @@ export function ItemFormDialog({ open, onOpenChange, certame, item, context, onS
     const form = useForm<ItemFormValues>({
         resolver: zodResolver(itemFormSchema),
         defaultValues: item
-            ? { ...item, precoFinalVendidoReal: item.precoFinalVendidoReal ?? null, loteNumero: item.loteNumero ?? null }
+            ? { ...item, ...camposCompra(item), precoFinalVendidoReal: item.precoFinalVendidoReal ?? null, loteNumero: item.loteNumero ?? null }
             : { itemNumero: (certame.itens.length > 0 ? Math.max(...certame.itens.map(i => i.itemNumero)) : 0) + 1, loteNumero: null, descricao: '', categoriaId: '', status: certame.isRetroativo ? 'GANHO' : 'PENDENTE', unidade: '', qtd: 1, custoUnitBase: 0, tipoItem: 'PRODUTO', anexoSimples: 'I', aliquotaPct: aliquotaPadrao?.produto ?? impostoSettings?.aliquotaProduto ?? 4.5 }
     });
 
     React.useEffect(() => {
         if (open) {
             form.reset(item
-                ? { ...item, precoFinalVendidoReal: item.precoFinalVendidoReal ?? null, loteNumero: item.loteNumero ?? null }
+                ? { ...item, ...camposCompra(item), precoFinalVendidoReal: item.precoFinalVendidoReal ?? null, loteNumero: item.loteNumero ?? null }
                 : { itemNumero: (certame.itens.length > 0 ? Math.max(...certame.itens.map(i => i.itemNumero)) : 0) + 1, loteNumero: null, descricao: '', categoriaId: '', status: certame.isRetroativo ? 'GANHO' : 'PENDENTE', unidade: '', qtd: 1, custoUnitBase: 0, tipoItem: 'PRODUTO', anexoSimples: 'I', aliquotaPct: aliquotaPadrao?.produto ?? impostoSettings?.aliquotaProduto ?? 4.5 });
         }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -75,6 +103,7 @@ export function ItemFormDialog({ open, onOpenChange, certame, item, context, onS
     const ws = form.watch('status');
     const wPreco = form.watch('precoFinalVendidoReal');
     const wCusto = form.watch('custoUnitBase');
+    const wOrigem = form.watch('ufOrigem');
     const vaiEstimar = ws === 'GANHO' && !!wPreco && wPreco > 0 && !(wCusto > 0);
 
     React.useEffect(() => {
@@ -93,7 +122,7 @@ export function ItemFormDialog({ open, onOpenChange, certame, item, context, onS
         try {
             let its: ItemPrecificacao[];
             const ganho = (v.precoFinalVendidoReal ?? 0) > 0;
-            const safeV = { ...v, status: ganho && v.status === 'PENDENTE' ? 'GANHO' as const : v.status, precoFinalVendidoReal: ganho ? v.precoFinalVendidoReal : null, loteNumero: v.loteNumero ?? undefined, margemManualPct: v.margemManualPct ?? undefined, precoReferencia: v.precoReferencia ?? undefined };
+            const safeV = { ...v, status: ganho && v.status === 'PENDENTE' ? 'GANHO' as const : v.status, precoFinalVendidoReal: ganho ? v.precoFinalVendidoReal : null, loteNumero: v.loteNumero ?? undefined, margemManualPct: v.margemManualPct ?? undefined, precoReferencia: v.precoReferencia ?? undefined, ufOrigem: v.ufOrigem || undefined, antecipacaoPctManual: v.antecipacaoPctManual ?? undefined, reservaAtaPct: v.reservaAtaPct || undefined, montagemUnit: v.montagemUnit || undefined };
             if (item) its = certame.itens.map(i => i.id === item.id ? { ...i, ...safeV } as ItemPrecificacao : i);
             else its = [...certame.itens, { ...safeV, id: crypto.randomUUID(), freteUnitario: 0, custoFixoRateadoUnit: 0 } as ItemPrecificacao];
             await onSuccess(its);
@@ -212,6 +241,42 @@ export function ItemFormDialog({ open, onOpenChange, certame, item, context, onS
                     <FormField control={form.control} name="precoReferencia" render={({ field }) => (
                         <FormItem><FormLabel>Preço Ref.</FormLabel><FormControl><CurrencyInput value={field.value ?? undefined} onChange={v => field.onChange(v === 0 ? null : v)} /></FormControl><FormMessage /></FormItem>
                     )} />
+                    <Separator />
+                    <div>
+                        <h4 className="text-sm font-semibold">Custos da compra</h4>
+                        <p className="text-xs text-muted-foreground">Entram no custo total e no preço mínimo. Compra de fora do Piauí paga antecipação parcial do ICMS-PI (22,5% menos a interestadual da origem).</p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                        <FormField control={form.control} name="ufOrigem" render={({ field }) => (
+                            <FormItem>
+                                <FormLabel>UF do fornecedor</FormLabel>
+                                <Select onValueChange={v => field.onChange(v === SEM_ORIGEM ? null : v)} value={field.value || SEM_ORIGEM}>
+                                    <FormControl><SelectTrigger aria-label="UF do fornecedor"><SelectValue /></SelectTrigger></FormControl>
+                                    <SelectContent>
+                                        <SelectItem value={SEM_ORIGEM}>Não informada</SelectItem>
+                                        <SelectItem value="PI">PI (sem antecipação)</SelectItem>
+                                        {UFS.filter(u => u !== 'PI').map(u => <SelectItem key={u} value={u}>{`${u} (${antecipacaoPelaOrigem(u).toLocaleString('pt-BR')}%)`}</SelectItem>)}
+                                        <SelectItem value={ORIGEM_IMPORTADO}>{`Importado (${antecipacaoPelaOrigem(ORIGEM_IMPORTADO).toLocaleString('pt-BR')}%)`}</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                                <FormMessage />
+                            </FormItem>
+                        )} />
+                        <FormField control={form.control} name="antecipacaoPctManual" render={({ field }) => (
+                            <FormItem>
+                                <FormLabel>Antecipação ICMS (%)</FormLabel>
+                                <FormControl><PercentualOpcional value={field.value ?? null} onChange={field.onChange} placeholder={`Automático: ${antecipacaoPelaOrigem(wOrigem).toLocaleString('pt-BR')}%`} /></FormControl>
+                                <p className="text-xs text-muted-foreground">Em branco = pela UF ({antecipacaoPelaOrigem(wOrigem).toLocaleString('pt-BR')}%).</p>
+                                <FormMessage />
+                            </FormItem>
+                        )} />
+                        <FormField control={form.control} name="reservaAtaPct" render={({ field }) => (
+                            <FormItem><FormLabel>Reserva de ata (%)</FormLabel><FormControl><PercentInput value={field.value ?? undefined} onChange={v => field.onChange(v === 0 ? null : v)} /></FormControl><FormMessage /></FormItem>
+                        )} />
+                        <FormField control={form.control} name="montagemUnit" render={({ field }) => (
+                            <FormItem><FormLabel>Montagem por unidade (R$)</FormLabel><FormControl><CurrencyInput value={field.value ?? undefined} onChange={v => field.onChange(v === 0 ? null : v)} /></FormControl><FormMessage /></FormItem>
+                        )} />
+                    </div>
                 </form>
             </Form>
         </FormDialog>

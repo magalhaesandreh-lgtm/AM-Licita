@@ -1,5 +1,6 @@
 import type { CertameUnificado, ItemPrecificacao } from '@/lib/models';
 import { itemAtivo } from '@/lib/models';
+import { rotuloOrigem } from '@/lib/composicao-preco';
 import { rateiosPercentuais, type CalculatedItemMetrics, type CertameComCalculo, type FullPricingContext } from '@/lib/pricing-calculator';
 
 /**
@@ -32,6 +33,13 @@ export interface AnaliseItem {
     variaveis: number | null;
     /** Fixos + variáveis (sempre disponível). */
     rateados: number;
+    /** UF do fornecedor (ou IMPORTADO) e antecipação parcial do ICMS-PI por unidade. */
+    ufOrigem: string | null;
+    antecipacaoPct: number;
+    antecipacao: number;
+    reservaPct: number;
+    reserva: number;
+    montagem: number;
     custoTotal: number;
     aliquotaPct: number;
     margemAlvoPct: number;
@@ -66,6 +74,9 @@ export interface ResumoExequibilidade {
     fixosTotal: number;
     variaveisTotal: number;
     rateadosTotal: number;
+    antecipacaoTotal: number;
+    reservaTotal: number;
+    montagemTotal: number;
     /** Quanto os custos somados representam sobre o custo dos produtos. */
     percentualSobreCusto: number | null;
 }
@@ -129,9 +140,11 @@ export function analisarExequibilidade(certame: CertameComCalculo, contexto?: Fu
         const lucroUnitRef = referencia !== null ? referencia * (1 - aliquotaPct / 100) - custoTotal : null;
         const lucroPctRef = referencia !== null && lucroUnitRef !== null ? (lucroUnitRef / referencia) * 100 : null;
         const lucroTotalRef = lucroUnitRef !== null ? lucroUnitRef * item.qtd : null;
-        const fator = custoProduto > 0 ? custoTotal / custoProduto : null;
+        const montagem = m.montagemUnit || 0;
+        // Tudo menos a montagem acompanha o custo do produto; a montagem é valor fixo por unidade.
+        const fator = custoProduto > 0 ? (custoTotal - montagem) / custoProduto : null;
         const fracLivre = 1 - aliquotaPct / 100 - margemAlvoPct / 100;
-        const custoMaximoProduto = referencia !== null && fator && fracLivre > 0 ? (referencia * fracLivre) / fator : null;
+        const custoMaximoProduto = referencia !== null && fator && fracLivre > 0 ? (referencia * fracLivre - montagem) / fator : null;
 
         let situacao: SituacaoItem;
         if (!(custoProduto > 0) && !m.estimado) situacao = 'SEM_CUSTO';
@@ -142,6 +155,11 @@ export function analisarExequibilidade(certame: CertameComCalculo, contexto?: Fu
 
         const und = (item.unidade || 'unidade').toLowerCase();
         const custosExtras = custoTotal - custoProduto;
+        const partesCompra: string[] = [];
+        if (m.antecipacaoUnit > 0) partesCompra.push(`antecipação do ICMS-PI de ${pct(m.antecipacaoPct)} (${rotuloOrigem(item.ufOrigem)}): ${brl(m.antecipacaoUnit)}`);
+        if (m.reservaUnit > 0) partesCompra.push(`reserva de ata de ${pct(m.reservaPct)}: ${brl(m.reservaUnit)}`);
+        if (montagem > 0) partesCompra.push(`montagem: ${brl(montagem)}`);
+        const textoCompra = partesCompra.length ? ` Entram no custo: ${partesCompra.join('; ')}.` : '';
         let motivo = '';
         switch (situacao) {
             case 'SEM_CUSTO':
@@ -151,20 +169,23 @@ export function analisarExequibilidade(certame: CertameComCalculo, contexto?: Fu
                 motivo = `O edital não divulga preço máximo para este item (orçamento sigiloso ou sem referência). O preço calculado para lucro de ${pct(margemAlvoPct, 0)} é ${brl(preco)} por ${und}; a aceitação depende do valor que o órgão considerar aceitável.`;
                 break;
             case 'VIAVEL':
-                motivo = `O produto custa ${brl(custoProduto)} e, somando frete e a parte das despesas (${brl(custosExtras)}), o custo total fica em ${brl(custoTotal)} por ${und}. Com lucro de ${pct(margemAlvoPct, 0)}, o preço é ${brl(preco)}, abaixo do preço de referência do edital (${brl(referencia)}). Sobra uma folga de ${brl((referencia as number) - preco)} por ${und} para a disputa de lances.`;
+                motivo = `O produto custa ${brl(custoProduto)} e, somando ${partesCompra.length ? "frete, ICMS e demais custos de compra e" : "frete e"} a parte das despesas (${brl(custosExtras)}), o custo total fica em ${brl(custoTotal)} por ${und}. Com lucro de ${pct(margemAlvoPct, 0)}, o preço é ${brl(preco)}, abaixo do preço de referência do edital (${brl(referencia)}). Sobra uma folga de ${brl((referencia as number) - preco)} por ${und} para a disputa de lances.`;
                 break;
             case 'MARGEM_REDUZIDA':
                 motivo = `O produto custa ${brl(custoProduto)} e o custo total chega a ${brl(custoTotal)} por ${und}. Para ter lucro de ${pct(margemAlvoPct, 0)}, o preço teria de ser ${brl(preco)}, acima do preço de referência do edital (${brl(referencia)}). Vendendo pelo preço de referência, o lucro cai para ${pct(lucroPctRef)} (${brl(lucroUnitRef)} por ${und}, ${brl(lucroTotalRef)} no total).`
                     + (custoMaximoProduto && custoMaximoProduto > 0 ? ` Para alcançar ${pct(margemAlvoPct, 0)}, o produto precisaria custar no máximo ${brl(custoMaximoProduto)}.` : '');
                 break;
             case 'PREJUIZO':
-                motivo = `O produto custa ${brl(custoProduto)} e, com frete e a parte das despesas (${brl(custosExtras)}), o custo total chega a ${brl(custoTotal)} por ${und}, ${custoTotal > (referencia as number) ? 'acima' : 'muito perto'} do preço de referência do edital (${brl(referencia)}). Mesmo vendendo pelo preço de referência haveria prejuízo de ${brl(Math.abs(lucroUnitRef || 0))} por ${und} (${brl(Math.abs(lucroTotalRef || 0))} no total).`
+                motivo = `O produto custa ${brl(custoProduto)} e, com ${partesCompra.length ? "frete, ICMS e demais custos de compra e" : "frete e"} a parte das despesas (${brl(custosExtras)}), o custo total chega a ${brl(custoTotal)} por ${und}, ${custoTotal > (referencia as number) ? 'acima' : 'muito perto'} do preço de referência do edital (${brl(referencia)}). Mesmo vendendo pelo preço de referência haveria prejuízo de ${brl(Math.abs(lucroUnitRef || 0))} por ${und} (${brl(Math.abs(lucroTotalRef || 0))} no total).`
                     + (custoMaximoProduto && custoMaximoProduto > 0 ? ` Só compensa se o produto for comprado por até ${brl(custoMaximoProduto)}.` : ' Com as despesas atuais, não há custo de compra que torne o item lucrativo.');
                 break;
         }
+        if (textoCompra && situacao !== 'SEM_CUSTO') motivo += textoCompra;
 
         return {
-            item, nome, situacao, custoProduto, frete, fixos, variaveis, rateados, custoTotal, aliquotaPct, margemAlvoPct, preco, referencia,
+            item, nome, situacao, custoProduto, frete, fixos, variaveis, rateados,
+            ufOrigem: item.ufOrigem || null, antecipacaoPct: m.antecipacaoPct, antecipacao: m.antecipacaoUnit, reservaPct: m.reservaPct, reserva: m.reservaUnit, montagem,
+            custoTotal, aliquotaPct, margemAlvoPct, preco, referencia,
             lucroUnitRef, lucroPctRef, lucroTotalRef, lucroUnit: m.lucroUnit, lucroTotal: m.lucroTotal, custoMaximoProduto, motivo,
         };
     });
@@ -177,6 +198,10 @@ export function analisarExequibilidade(certame: CertameComCalculo, contexto?: Fu
     const fixosTotal = soma(a => (a.fixos ?? 0) * a.item.qtd);
     const rateadosTotal = soma(a => a.rateados * a.item.qtd);
     const variaveisTotal = rateadosTotal - fixosTotal;
+    const antecipacaoTotal = soma(a => a.antecipacao * a.item.qtd);
+    const reservaTotal = soma(a => a.reserva * a.item.qtd);
+    const montagemTotal = soma(a => a.montagem * a.item.qtd);
+    const extrasCompra = antecipacaoTotal + reservaTotal + montagemTotal;
     return {
         itens,
         contagem,
@@ -191,7 +216,10 @@ export function analisarExequibilidade(certame: CertameComCalculo, contexto?: Fu
         fixosTotal,
         variaveisTotal,
         rateadosTotal,
-        percentualSobreCusto: custoProdutosTotal > 0 ? ((freteTotal + rateadosTotal) / custoProdutosTotal) * 100 : null,
+        antecipacaoTotal,
+        reservaTotal,
+        montagemTotal,
+        percentualSobreCusto: custoProdutosTotal > 0 ? ((freteTotal + rateadosTotal + extrasCompra) / custoProdutosTotal) * 100 : null,
     };
 }
 

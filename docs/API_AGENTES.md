@@ -56,4 +56,6 @@ curl -s -H "Authorization: Bearer $AMGESTAO_TOKEN" "$AMGESTAO_URL/api/agente/res
 | `POST .../nfs/:nid/pagar` | `{dataPagamentoISO}` |
 | `GET/POST/PATCH/DELETE /certidoes`, `/cobrancas`, `/clientes`, `/custos-clientes` | CRUD simples; `GET` aceita filtros por igualdade (`?status=PAGO`). Em `/custos-clientes` o id do documento é o id do cliente (custos fixos, variáveis, faturamento previsto e alíquota usados nos certames do cliente) |
 
+Custos da compra por item (em `itens[]` do certame, via `PATCH /certames/:id` mandando a lista inteira de itens): `ufOrigem` (UF do fornecedor ou `IMPORTADO`; fora do PI gera antecipação parcial do ICMS-PI de 22,5% menos a interestadual: 15,5% Sul/Sudeste sem ES, 10,5% demais, 18,5% importado), `antecipacaoPctManual` (substitui a calculada), `reservaAtaPct` (% sobre o produto) e `montagemUnit` (R$ por unidade). Todos entram no custo total e no preço mínimo: mínimo = (produto × (1 + antecipação + reserva) + frete + montagem + rateios) ÷ (1 − imposto − margem).
+
 Erros: `401` token ausente/inválido, `404` não encontrado, `400` corpo inválido, `503` API desligada.
