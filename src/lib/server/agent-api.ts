@@ -163,6 +163,10 @@ async function exportar(db: Firestore) {
     pendencias: await todos('pendencias'),
     clientes: await todos('clients'),
     custosClientes: await todos('custosClientesAssessoria'),
+    produtos: await todos('produtos'),
+    fornecedores: await todos('fornecedores'),
+    cotacoes: await todos('cotacoes'),
+    categorias: await todos('categorias'),
   };
 }
 
@@ -182,13 +186,18 @@ async function resumo(db: Firestore, dias: number) {
   return montarResumo({ certames, empenhosPorCertame, certidoes, pendencias }, dias);
 }
 
-// ─────────────────────────── CRUD simples (certidões, cobranças, clientes) ───────────────────────────
+// ─────────────────────────── CRUD simples (certidões, cobranças, clientes, base de preços) ───────────────────────────
 
 const COLECOES_SIMPLES: Record<string, string> = {
   certidoes: 'certidoes',
   cobrancas: 'cobrancasAssessoria',
   clientes: 'clients',
   'custos-clientes': 'custosClientesAssessoria',
+  // Base de preços (tela Orçamentos)
+  produtos: 'produtos',
+  fornecedores: 'fornecedores',
+  cotacoes: 'cotacoes',
+  categorias: 'categorias',
 };
 
 async function crudSimples(ctx: Contexto, nomeRota: string, resto: string[]) {
@@ -255,7 +264,7 @@ export const INDICE = {
     'GET|POST /api/agente/certames/:id/empenhos/:eid/nfs',
     'PATCH|DELETE /api/agente/certames/:id/empenhos/:eid/nfs/:nid',
     'POST   /api/agente/certames/:id/empenhos/:eid/nfs/:nid/pagar  {dataPagamentoISO}',
-    'GET|POST|PATCH|DELETE /api/agente/{certidoes|cobrancas|clientes}[/:id]',
+    'GET|POST|PATCH|DELETE /api/agente/{certidoes|cobrancas|clientes|produtos|fornecedores|cotacoes|categorias}[/:id]',
   ],
 };
 
