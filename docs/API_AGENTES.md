@@ -41,7 +41,7 @@ curl -s -H "Authorization: Bearer $AMGESTAO_TOKEN" "$AMGESTAO_URL/api/agente/res
 | Rota | O que faz |
 |---|---|
 | `GET /resumo?dias=7` | entregas com saldo e prazo, NFs a receber, certidões vencendo, pendências |
-| `GET /exportar` | backup completo (certames, empenhos, NFs, certidões, cobranças, pendências, clientes, custos dos clientes) |
+| `GET /exportar` | backup completo (certames, empenhos, NFs, certidões, cobranças, pendências, clientes, custos dos clientes, base de preços) |
 | `GET /pendencias?status=ABERTA\|RESOLVIDA\|TODAS` | lista |
 | `POST /pendencias` | cria; com `chave` atualiza a aberta em vez de duplicar (transação) |
 | `POST /pendencias/resolver` | `{chave ou id, resolucao}`; não cria documento fantasma |
@@ -55,6 +55,7 @@ curl -s -H "Authorization: Bearer $AMGESTAO_TOKEN" "$AMGESTAO_URL/api/agente/res
 | `PATCH/DELETE .../nfs/:nid` | altera / exclui (recalcula saldos) |
 | `POST .../nfs/:nid/pagar` | `{dataPagamentoISO}` |
 | `GET/POST/PATCH/DELETE /certidoes`, `/cobrancas`, `/clientes`, `/custos-clientes` | CRUD simples; `GET` aceita filtros por igualdade (`?status=PAGO`). Em `/custos-clientes` o id do documento é o id do cliente (custos fixos, variáveis, faturamento previsto e alíquota usados nos certames do cliente) |
+| `GET/POST/PATCH/DELETE /produtos`, `/fornecedores`, `/cotacoes`, `/categorias` | Base de preços da tela Orçamentos. Ao mudar `precoBase` e `dataPreco` de um produto, criar também a linha em `/cotacoes` (histórico; a tela faz isso sozinha) |
 
 Custos da compra por item (em `itens[]` do certame, via `PATCH /certames/:id` mandando a lista inteira de itens): `ufOrigem` (UF do fornecedor ou `IMPORTADO`; fora do PI gera antecipação parcial do ICMS-PI de 22,5% menos a interestadual: 15,5% Sul/Sudeste sem ES, 10,5% demais, 18,5% importado), `antecipacaoPctManual` (substitui a calculada), `reservaAtaPct` (% sobre o produto) e `montagemUnit` (R$ por unidade). Todos entram no custo total e no preço mínimo: mínimo = (produto × (1 + antecipação + reserva) + frete + montagem + rateios) ÷ (1 − imposto − margem).
 

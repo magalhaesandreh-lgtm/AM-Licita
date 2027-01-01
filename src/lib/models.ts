@@ -185,6 +185,18 @@ export interface Produto extends BaseEntity {
     fornecedorId?: string;
     observacoes?: string;
     preferido?: boolean;
+    /** Quantas unidades de venda vêm na embalagem do preço (ex.: caixa com 25 pacotes = 25). Vazio = 1. */
+    qtdEmbalagem?: number;
+    /** Nome da unidade em que o órgão compra (ex.: "pacote c/ 100"). */
+    unidadeVenda?: string;
+    /** Frete e outros custos de chegada, em % sobre o preço. Vazio = 5% (regra de André, 09/12/2026). */
+    custoExtraPct?: number;
+    /** Data do preço vigente (AAAA-MM-DD). */
+    dataPreco?: string;
+    /** Último preço vendido por unidade de venda, para comparar com o custo. */
+    precoVendaRef?: number;
+    /** De onde veio o preço vendido (ex.: "TCE, Contrato 34"). */
+    vendaRefOrigem?: string;
 }
 
 export interface Categoria extends BaseEntity {

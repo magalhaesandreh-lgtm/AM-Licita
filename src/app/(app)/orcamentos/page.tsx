@@ -28,7 +28,25 @@ import { categoriaRepository } from '@/lib/repositories/categoria-repository';
 import { fornecedorRepository } from '@/lib/repositories/fornecedor-repository';
 import { cotacaoRepository } from '@/lib/repositories/cotacao-repository';
 import { formatCurrency } from '@/lib/utils';
+import { avaliar, custoPosto, custoUnitario, FRETE_PADRAO_PCT, lucroUnitario, minimoVenda, precoVencido, ROTULO_SITUACAO, type Situacao } from '@/lib/compensa';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Label } from '@/components/ui/label';
 import { useUser } from '@/firebase';
+
+// Campo numérico que pode ficar vazio (aceita vírgula)
+const numeroOpcional = z.preprocess(
+  v => (v === '' || v === null || v === undefined ? undefined : Number(String(v).replace(',', '.'))),
+  z.number({ invalid_type_error: 'Número inválido.' }).min(0, 'Número inválido.').optional()
+);
+
+/** O Firestore recusa campos undefined. */
+const semVazios = <T extends object>(dados: T): T =>
+  Object.fromEntries(Object.entries(dados).filter(([, v]) => v !== undefined)) as T;
+
+/** Conta arredondada em centavos; abaixo de R$ 0,10 mantém as casas (ex.: saco plástico a R$ 0,0357). */
+const emCentavos = (v: number) => formatCurrency(Math.abs(v) < 0.1 ? v : Math.round(v * 100) / 100);
+
+const hojeISO = () => formatDate(new Date(), 'yyyy-MM-dd');
 
 // Produto Form
 const produtoFormSchema = z.object({
@@ -41,9 +59,31 @@ const produtoFormSchema = z.object({
   linkProduto: z.string().url('URL inválida.').optional().or(z.literal('')),
   fornecedorId: z.string().optional(),
   observacoes: z.string().optional(),
+  unidadeVenda: z.string().optional(),
+  qtdEmbalagem: numeroOpcional,
+  custoExtraPct: numeroOpcional,
+  dataPreco: z.string().optional(),
+  precoVendaRef: z.number().optional(),
+  vendaRefOrigem: z.string().optional(),
 });
 type ProdutoFormValues = z.infer<typeof produtoFormSchema>;
 const PRODUTO_FORM_ID = 'produto-form';
+const PRODUTO_VAZIO = {
+  descricao: '', categoriaId: '', unidade: '', precoBase: undefined, marca: '', modelo: '', linkProduto: '',
+  fornecedorId: '', observacoes: '', unidadeVenda: '', qtdEmbalagem: '', custoExtraPct: '', dataPreco: '',
+  precoVendaRef: undefined, vendaRefOrigem: '',
+} as unknown as ProdutoFormValues;
+
+const COR_SITUACAO: Record<Situacao, string> = {
+  COMPENSA: 'border-transparent bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-100',
+  APERTADO: 'border-transparent bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-100',
+  NAO_COMPENSA: 'border-transparent bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-100',
+  SEM_VENDA: 'text-muted-foreground',
+};
+
+function SeloSituacao({ situacao }: { situacao: Situacao }) {
+  return <Badge variant="outline" className={`whitespace-nowrap ${COR_SITUACAO[situacao]}`}>{ROTULO_SITUACAO[situacao]}</Badge>;
+}
 
 // Cotação Form
 const cotacaoFormSchema = z.object({
@@ -130,23 +170,16 @@ function CatalogoProdutosTab({ categorias, fornecedores, onDataChanged }: Catalo
   const [itemToDelete, setItemToDelete] = React.useState<Produto | null>(null);
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [searchQuery, setSearchQuery] = React.useState('');
+  const [fornecedorFiltro, setFornecedorFiltro] = React.useState('TODOS');
+  const [situacaoFiltro, setSituacaoFiltro] = React.useState('TODAS');
+  const [simulando, setSimulando] = React.useState<Produto | null>(null);
   const debouncedSearchQuery = useDebounce(searchQuery, 300);
   const { toast } = useToast();
   const { user, isUserLoading } = useUser();
 
   const form = useForm<ProdutoFormValues>({
     resolver: zodResolver(produtoFormSchema),
-    defaultValues: { 
-        descricao: '', 
-        categoriaId: '', 
-        unidade: '', 
-        precoBase: undefined,
-        marca: '',
-        modelo: '',
-        linkProduto: '',
-        fornecedorId: '',
-        observacoes: '',
-    },
+    defaultValues: PRODUTO_VAZIO,
   });
 
   const loadProdutos = React.useCallback(async (query: string) => {
@@ -169,16 +202,37 @@ function CatalogoProdutosTab({ categorias, fornecedores, onDataChanged }: Catalo
   const onSubmit = async (values: ProdutoFormValues) => {
     setIsSaving(true);
     try {
+      const anterior = editingId ? produtos.find(p => p.id === editingId) : undefined;
+      const precoMudou = !anterior || anterior.precoBase !== values.precoBase;
+      // Preço novo sem data nova: vale a data de hoje.
+      const dataPreco = precoMudou && (!values.dataPreco || values.dataPreco === anterior?.dataPreco) ? hojeISO() : values.dataPreco;
+      const dados = semVazios({ ...values, dataPreco });
+      let produtoId = editingId;
       if (editingId) {
-        await produtoRepository.update(editingId, values);
-        toast({ title: 'Sucesso!', description: 'Produto atualizado.' });
+        // null limpa o campo apagado na tela
+        await produtoRepository.update(editingId, {
+          ...dados,
+          qtdEmbalagem: values.qtdEmbalagem ?? null,
+          custoExtraPct: values.custoExtraPct ?? null,
+          precoVendaRef: values.precoVendaRef ?? null,
+        } as unknown as Partial<Produto>);
       } else {
-        await produtoRepository.create(values);
-        toast({ title: 'Sucesso!', description: 'Produto criado.' });
+        produtoId = (await produtoRepository.create(dados)).id;
       }
+      // Todo preço novo fica no histórico; o anterior não se perde.
+      if (precoMudou && produtoId) {
+        await cotacaoRepository.create(semVazios({
+          produtoId,
+          dataCotacao: dataPreco || hojeISO(),
+          precoCotado: values.precoBase,
+          fornecedorId: values.fornecedorId && values.fornecedorId !== 'null' ? values.fornecedorId : undefined,
+          observacoes: anterior ? `Preço anterior: ${formatCurrency(anterior.precoBase)}` : undefined,
+        }));
+      }
+      toast({ title: 'Sucesso!', description: editingId ? 'Produto atualizado.' : 'Produto criado.' });
       setIsFormOpen(false);
       setEditingId(null);
-      form.reset();
+      form.reset(PRODUTO_VAZIO);
       onDataChanged();
       await loadProdutos(debouncedSearchQuery);
     } catch (error) {
@@ -190,7 +244,9 @@ function CatalogoProdutosTab({ categorias, fornecedores, onDataChanged }: Catalo
 
   const handleEdit = (produto: Produto) => {
     setEditingId(produto.id);
-    form.reset(produto);
+    // campos gravados como null (apagados na tela) voltam a ser vazios
+    const preenchidos = Object.fromEntries(Object.entries(produto).filter(([, v]) => v !== null));
+    form.reset({ ...PRODUTO_VAZIO, ...preenchidos } as unknown as ProdutoFormValues);
     setIsFormOpen(true);
   };
   
@@ -216,7 +272,7 @@ function CatalogoProdutosTab({ categorias, fornecedores, onDataChanged }: Catalo
 
   const handleNew = () => {
     setEditingId(null);
-    form.reset();
+    form.reset(PRODUTO_VAZIO);
     setIsFormOpen(true);
   };
 
@@ -232,21 +288,47 @@ function CatalogoProdutosTab({ categorias, fornecedores, onDataChanged }: Catalo
   }
 
   const columns: ColumnDef<Produto>[] = React.useMemo(() => [
-    { accessorKey: 'descricao', header: 'Descrição', cell: (row) => row.descricao },
-    { accessorKey: 'categoriaId', header: 'Categoria', cell: (row) => {
-        const categoria = categorias.find(c => c.id === row.categoriaId);
-        return categoria ? <Badge variant="secondary">{categoria.nome}</Badge> : '-';
-    }},
-    { accessorKey: 'unidade', header: 'Unidade', cell: (row) => row.unidade },
-    { accessorKey: 'precoBase', header: 'Preço Base', align: 'right', cell: (row) => formatCurrency(row.precoBase) },
-    { accessorKey: 'fornecedorId', header: 'Fornecedor Padrão', cell: (row) => {
-        const fornecedor = fornecedores.find(f => f.id === row.fornecedorId);
-        return fornecedor ? fornecedor.nomeFantasia : '-';
-    }},
+    { accessorKey: 'descricao', header: 'Produto', cell: (row) => (
+        <div className="min-w-[12rem]">
+            <div className="font-medium">{row.descricao}</div>
+            <div className="text-xs text-muted-foreground">
+                {[row.marca, categorias.find(c => c.id === row.categoriaId)?.nome, fornecedores.find(f => f.id === row.fornecedorId)?.nomeFantasia].filter(Boolean).join(' · ')}
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+                <SeloSituacao situacao={avaliar(row, row.precoVendaRef)} />
+                <span className="text-xs text-muted-foreground md:hidden">a partir de {emCentavos(minimoVenda(row))}</span>
+            </div>
+        </div>
+    )},
+    { accessorKey: 'precoBase', header: 'Preço de compra', align: 'right', cell: (row) => (
+        <div className="whitespace-nowrap">
+            <div>{formatCurrency(row.precoBase)}</div>
+            <div className="text-xs text-muted-foreground">{row.unidade}</div>
+            {row.dataPreco && (
+                <div className={`text-xs ${precoVencido(row.dataPreco) ? 'text-amber-700 dark:text-amber-300' : 'text-muted-foreground'}`}>
+                    {formatDate(parseISO(row.dataPreco), 'dd/MM/yyyy')}{precoVencido(row.dataPreco) ? ' · reconfirmar' : ''}
+                </div>
+            )}
+        </div>
+    )},
+    { id: 'custo', header: 'Custo por unidade', align: 'right', cell: (row) => (
+        <div className="whitespace-nowrap">
+            <div>{emCentavos(custoPosto(row))}</div>
+            <div className="text-xs text-muted-foreground">{row.unidadeVenda || row.unidade}</div>
+        </div>
+    )},
+    { id: 'minimo', header: 'Vender a partir de', align: 'right', cell: (row) => <span className="whitespace-nowrap font-medium">{emCentavos(minimoVenda(row))}</span> },
+    { accessorKey: 'precoVendaRef', header: 'Última venda', align: 'right', cell: (row) => row.precoVendaRef ? (
+        <div className="ml-auto max-w-[9rem]">
+            <div className="whitespace-nowrap">{formatCurrency(row.precoVendaRef)}</div>
+            <div className="text-xs text-muted-foreground">{row.vendaRefOrigem}</div>
+        </div>
+    ) : '-' },
     { accessorKey: 'actions', header: 'Ações', align: 'right', cell: (row) => (
         <DropdownMenu>
             <DropdownMenuTrigger asChild><Button variant="ghost" className="h-8 w-8 p-0"><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
             <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => setSimulando(row)}>Testar um preço de venda</DropdownMenuItem>
                 <DropdownMenuItem onClick={() => handleEdit(row)}>Editar</DropdownMenuItem>
                 <DropdownMenuItem onClick={() => togglePreferido(row)}>{row.preferido ? 'Desmarcar como preferido' : 'Marcar como preferido'}</DropdownMenuItem>
                 <DropdownMenuItem onClick={() => handleDelete(row)}>Excluir</DropdownMenuItem>
@@ -256,24 +338,46 @@ function CatalogoProdutosTab({ categorias, fornecedores, onDataChanged }: Catalo
   // eslint-disable-next-line react-hooks/exhaustive-deps
   ], [categorias, fornecedores]);
 
+  const visiveis = produtos.filter(p =>
+    (fornecedorFiltro === 'TODOS' || p.fornecedorId === fornecedorFiltro) &&
+    (situacaoFiltro === 'TODAS' || avaliar(p, p.precoVendaRef) === situacaoFiltro)
+  ).sort((a, b) => a.descricao.localeCompare(b.descricao, 'pt-BR'));
+  const fornecedoresComPreco = fornecedores.filter(f => produtos.some(p => p.fornecedorId === f.id) || f.id === fornecedorFiltro);
+
   return (
     <Card>
       <CardHeader>
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
             <div>
                 <CardTitle>Catálogo de Produtos</CardTitle>
-                <CardDescription>Adicione e gerencie os produtos do seu catálogo.</CardDescription>
+                <CardDescription>Preços validados, o custo por unidade já com frete e a partir de quanto a venda compensa (custo x 1,21, com 10% de lucro líquido).</CardDescription>
             </div>
             <Button onClick={handleNew}><PlusCircle className="mr-2 h-4 w-4" /> Novo Produto</Button>
         </div>
       </CardHeader>
       <CardContent>
         <Input placeholder="Buscar por descrição ou marca..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="mb-4" />
-        <DataTable columns={columns} data={produtos} isLoading={isLoading} emptyStateMessage="Nenhum produto encontrado." />
+        <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Select value={fornecedorFiltro} onValueChange={setFornecedorFiltro}>
+                <SelectTrigger aria-label="Filtrar por fornecedor"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                    <SelectItem value="TODOS">Todos os fornecedores</SelectItem>
+                    {fornecedoresComPreco.map(f => <SelectItem key={f.id} value={f.id}>{f.nomeFantasia}</SelectItem>)}
+                </SelectContent>
+            </Select>
+            <Select value={situacaoFiltro} onValueChange={setSituacaoFiltro}>
+                <SelectTrigger aria-label="Filtrar por situação"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                    <SelectItem value="TODAS">Todas as situações</SelectItem>
+                    {(Object.keys(ROTULO_SITUACAO) as Situacao[]).map(k => <SelectItem key={k} value={k}>{ROTULO_SITUACAO[k]}</SelectItem>)}
+                </SelectContent>
+            </Select>
+        </div>
+        <DataTable columns={columns} data={visiveis} isLoading={isLoading} emptyStateMessage="Nenhum produto encontrado." />
         <FormDialog open={isFormOpen} onOpenChange={(isOpen) => {
             if (!isOpen) {
                 setEditingId(null);
-                form.reset();
+                form.reset(PRODUTO_VAZIO);
             }
             setIsFormOpen(isOpen);
         }} title={editingId ? 'Editar Produto' : 'Novo Produto'} description="Preencha os detalhes do produto para o seu catálogo." formId={PRODUTO_FORM_ID} isSaving={isSaving}>
@@ -289,13 +393,21 @@ function CatalogoProdutosTab({ categorias, fornecedores, onDataChanged }: Catalo
                         </Select><FormMessage />
                         </FormItem>
                     )} />
-                    <FormField control={form.control} name="unidade" render={({ field }) => (<FormItem><FormLabel>Unidade*</FormLabel><FormControl><Input placeholder="UN, CX, KG..." {...field} /></FormControl><FormMessage /></FormItem>)} />
+                    <FormField control={form.control} name="unidade" render={({ field }) => (<FormItem><FormLabel>Embalagem do preço*</FormLabel><FormControl><Input placeholder="Caixa c/ 25 pacotes" {...field} /></FormControl><FormMessage /></FormItem>)} />
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <FormField control={form.control} name="marca" render={({ field }) => (<FormItem><FormLabel>Marca</FormLabel><FormControl><Input {...field} /></FormControl><FormMessage /></FormItem>)} />
                     <FormField control={form.control} name="modelo" render={({ field }) => (<FormItem><FormLabel>Modelo</FormLabel><FormControl><Input {...field} /></FormControl><FormMessage /></FormItem>)} />
                 </div>
-                <FormField control={form.control} name="precoBase" render={({ field }) => (<FormItem><FormLabel>Preço Base*</FormLabel><FormControl><CurrencyInput value={field.value} onChange={field.onChange} /></FormControl><FormMessage /></FormItem>)} />
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <FormField control={form.control} name="precoBase" render={({ field }) => (<FormItem><FormLabel>Preço da embalagem*</FormLabel><FormControl><CurrencyInput value={field.value} onChange={field.onChange} /></FormControl><FormMessage /></FormItem>)} />
+                    <FormField control={form.control} name="dataPreco" render={({ field }) => (<FormItem><FormLabel>Data do preço</FormLabel><FormControl><Input type="date" {...field} value={field.value ?? ''} /></FormControl><FormMessage /></FormItem>)} />
+                    <FormField control={form.control} name="qtdEmbalagem" render={({ field }) => (<FormItem><FormLabel>Unidades na embalagem</FormLabel><FormControl><Input inputMode="decimal" placeholder="1" {...field} value={field.value ?? ''} /></FormControl><FormMessage /></FormItem>)} />
+                    <FormField control={form.control} name="unidadeVenda" render={({ field }) => (<FormItem><FormLabel>Unidade em que o órgão compra</FormLabel><FormControl><Input placeholder="Pacote c/ 100" {...field} value={field.value ?? ''} /></FormControl><FormMessage /></FormItem>)} />
+                    <FormField control={form.control} name="custoExtraPct" render={({ field }) => (<FormItem><FormLabel>Frete e outros custos (%)</FormLabel><FormControl><Input inputMode="decimal" placeholder={String(FRETE_PADRAO_PCT)} {...field} value={field.value ?? ''} /></FormControl><FormMessage /></FormItem>)} />
+                    <FormField control={form.control} name="precoVendaRef" render={({ field }) => (<FormItem><FormLabel>Último preço vendido (por unidade)</FormLabel><FormControl><CurrencyInput value={field.value} onChange={v => field.onChange(v || undefined)} /></FormControl><FormMessage /></FormItem>)} />
+                </div>
+                <FormField control={form.control} name="vendaRefOrigem" render={({ field }) => (<FormItem><FormLabel>Onde foi vendido</FormLabel><FormControl><Input placeholder="TCE, Contrato 34" {...field} value={field.value ?? ''} /></FormControl><FormMessage /></FormItem>)} />
                 <FormField control={form.control} name="fornecedorId" render={({ field }) => (
                     <FormItem><FormLabel>Fornecedor Padrão</FormLabel>
                     <Select onValueChange={field.onChange} value={field.value || ''}>
@@ -312,6 +424,7 @@ function CatalogoProdutosTab({ categorias, fornecedores, onDataChanged }: Catalo
             </form>
             </Form>
         </FormDialog>
+        <SimuladorVenda produto={simulando} onClose={() => setSimulando(null)} />
         <AlertDialog open={isAlertOpen} onOpenChange={setIsAlertOpen}>
             <AlertDialogContent>
                 <AlertDialogHeader><AlertDialogTitle>Você tem certeza?</AlertDialogTitle><AlertDialogDescription>Esta ação não pode ser desfeita. Isso excluirá o produto "{itemToDelete?.descricao}".</AlertDialogDescription></AlertDialogHeader>
@@ -320,6 +433,43 @@ function CatalogoProdutosTab({ categorias, fornecedores, onDataChanged }: Catalo
         </AlertDialog>
       </CardContent>
     </Card>
+  );
+}
+
+// Teste de um preço de venda (o do edital, do concorrente ou do contrato) contra o custo do produto
+function SimuladorVenda({ produto, onClose }: { produto: Produto | null; onClose: () => void }) {
+  const [venda, setVenda] = React.useState<number | undefined>(undefined);
+  React.useEffect(() => { setVenda(produto?.precoVendaRef || undefined); }, [produto]);
+
+  const lucro = produto && venda ? lucroUnitario(produto, venda) : null;
+  return (
+    <Dialog open={!!produto} onOpenChange={aberto => { if (!aberto) onClose(); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Vale a pena por esse preço?</DialogTitle>
+          <DialogDescription>{produto?.descricao}</DialogDescription>
+        </DialogHeader>
+        {produto && (
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="venda-teste">Preço de venda por {produto.unidadeVenda || produto.unidade}</Label>
+              <CurrencyInput id="venda-teste" value={venda} onChange={v => setVenda(v || undefined)} />
+            </div>
+            <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 text-sm">
+              <dt className="text-muted-foreground">Preço do fornecedor por unidade</dt><dd className="text-right">{formatCurrency(custoUnitario(produto))}</dd>
+              <dt className="text-muted-foreground">Com frete e outros custos ({(produto.custoExtraPct ?? FRETE_PADRAO_PCT).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%)</dt><dd className="text-right">{formatCurrency(custoPosto(produto))}</dd>
+              <dt className="text-muted-foreground">Vender a partir de</dt><dd className="text-right font-medium">{formatCurrency(minimoVenda(produto))}</dd>
+              {lucro !== null && venda && (<>
+                <dt className="text-muted-foreground">Lucro por unidade, depois do imposto</dt>
+                <dd className={`text-right font-medium ${lucro < 0 ? 'text-red-700 dark:text-red-300' : ''}`}>{formatCurrency(lucro)} ({(lucro / venda * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%)</dd>
+              </>)}
+            </dl>
+            <SeloSituacao situacao={avaliar(produto, venda)} />
+            {produto.observacoes && <p className="whitespace-pre-line text-sm text-muted-foreground">{produto.observacoes}</p>}
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -367,10 +517,10 @@ function HistoricoCotacoesTab({ produtos, fornecedores, onDataChanged }: TabProp
 
     const onSubmit = async (values: CotacaoFormValues) => {
         setIsSaving(true);
-        const dataToSave = {
+        const dataToSave = semVazios({
             ...values,
             dataCotacao: formatDate(values.dataCotacao, 'yyyy-MM-dd'),
-        };
+        });
 
         try {
             if (editingId) {
